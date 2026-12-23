@@ -165,6 +165,24 @@ function fromShikiTheme(theme) {
     border: c["editorWidget.border"] ?? void 0
   };
 }
+function computeColorScopeId(colors, isSoft) {
+  const raw = [
+    isSoft ? "s" : "p",
+    colors.bg,
+    colors.fg,
+    colors.line ?? "",
+    colors.accent ?? "",
+    colors.muted ?? "",
+    colors.surface ?? "",
+    colors.border ?? ""
+  ].join("|");
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `bm-${(hash >>> 0).toString(36)}`;
+}
 function parseSimpleHex(color) {
   const s = color.trim();
   if (!s.startsWith("#")) return null;
@@ -261,17 +279,18 @@ ${rootVarLines}    /* Derived from --bg and --fg (overridable via --line, --acce
     --_inner-stroke:  color-mix(in srgb, var(--fg) ${MIX.innerStroke}%, var(--bg));
     --_key-badge:     color-mix(in srgb, var(--fg) ${MIX.keyBadge}%, var(--bg));`;
   }
+  const scopeSelector = options.scopeId ? `svg[data-bm-scope="${options.scopeId}"]` : "svg";
   return [
     "<style>",
     ...fontImports.length ? [`  ${fontImports.join("\n  ")}`] : [],
-    `  text { font-family: ${fontStack}; }`,
-    ...hasMonoFont ? [`  .mono { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace; }`] : [],
-    `  svg {${derivedVars}`,
+    `  ${scopeSelector} text { font-family: ${fontStack}; }`,
+    ...hasMonoFont ? [`  ${scopeSelector} .mono { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace; }`] : [],
+    `  ${scopeSelector} {${derivedVars}`,
     `  }`,
     "</style>"
   ].join("\n");
 }
-function svgOpenTag(width, height, colors, transparent) {
+function svgOpenTag(width, height, colors, transparent, scopeId) {
   const vars = [
     `--bg:${colors.bg}`,
     `--fg:${colors.fg}`,
@@ -282,7 +301,8 @@ function svgOpenTag(width, height, colors, transparent) {
     colors.border ? `--border:${colors.border}` : ""
   ].filter(Boolean).join(";");
   const bgStyle = transparent ? "" : ";background:var(--bg)";
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" style="${vars}${bgStyle}">`;
+  const scopeAttr = scopeId ? ` data-bm-scope="${scopeId}"` : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg"${scopeAttr} viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" style="${vars}${bgStyle}">`;
 }
 
 // src/soft-utils.ts
@@ -7704,12 +7724,14 @@ function renderSvg(graph, colors, font = "Inter", transparent = false, config = 
     leafNodeIds
   };
   const parts = [];
-  parts.push(svgOpenTag(graph.width, graph.height, colors, transparent));
+  const scopeId = isSoft || config.embedFonts === false ? computeColorScopeId(colors, isSoft) : void 0;
+  parts.push(svgOpenTag(graph.width, graph.height, colors, transparent, scopeId));
   parts.push(buildStyleBlock(font, false, {
     embedFonts: config.embedFonts,
     isSoft,
     softPalette: palette ?? void 0,
-    rootColors: colors
+    rootColors: colors,
+    scopeId
   }));
   parts.push("<defs>");
   parts.push(isSoft && palette ? softArrowMarkerDefs(palette.arrow) : arrowMarkerDefs());
@@ -8435,12 +8457,14 @@ function renderSequenceSvg(diagram, colors, font = "Inter", transparent = false,
   const palette = isSoft ? resolveSoftPalette(colors) : null;
   const edgeRadius = config.edgeRadius ?? 10;
   const parts = [];
-  parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent));
+  const scopeId = isSoft || config.embedFonts === false ? computeColorScopeId(colors, isSoft) : void 0;
+  parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent, scopeId));
   parts.push(buildStyleBlock(font, false, {
     embedFonts: config.embedFonts,
     isSoft,
     softPalette: palette ?? void 0,
-    rootColors: colors
+    rootColors: colors,
+    scopeId
   }));
   parts.push("<defs>");
   parts.push(arrowMarkerDefs2(isSoft));
@@ -8851,12 +8875,14 @@ function renderClassSvg(diagram, colors, font = "Inter", transparent = false, co
   const palette = isSoft ? resolveSoftPalette(colors) : null;
   const edgeRadius = config.edgeRadius ?? 10;
   const parts = [];
-  parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent));
+  const scopeId = isSoft || config.embedFonts === false ? computeColorScopeId(colors, isSoft) : void 0;
+  parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent, scopeId));
   parts.push(buildStyleBlock(font, true, {
     embedFonts: config.embedFonts,
     isSoft,
     softPalette: palette ?? void 0,
-    rootColors: colors
+    rootColors: colors,
+    scopeId
   }));
   parts.push("<defs>");
   parts.push(relationshipMarkerDefs());
@@ -9210,12 +9236,14 @@ function renderErSvg(diagram, colors, font = "Inter", transparent = false, confi
   const palette = isSoft ? resolveSoftPalette(colors) : null;
   const edgeRadius = config.edgeRadius ?? 10;
   const parts = [];
-  parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent));
+  const scopeId = isSoft || config.embedFonts === false ? computeColorScopeId(colors, isSoft) : void 0;
+  parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent, scopeId));
   parts.push(buildStyleBlock(font, true, {
     embedFonts: config.embedFonts,
     isSoft,
     softPalette: palette ?? void 0,
-    rootColors: colors
+    rootColors: colors,
+    scopeId
   }));
   parts.push("<defs>");
   parts.push("</defs>");
@@ -9833,14 +9861,16 @@ function renderXYChartSvg(chart, colors, font = "Inter", transparent = false, in
   const palette = isSoft ? resolveSoftPalette(colors) : null;
   const staticHex = isSoft || config.embedFonts === false;
   const parts = [];
+  const scopeId = staticHex ? computeColorScopeId(colors, isSoft) : void 0;
   const maxColorIdx = Math.max(0, ...chart.bars.map((b) => b.colorIndex), ...chart.lines.map((l) => l.colorIndex));
-  const svgTag = svgOpenTag(chart.width, chart.height, colors, transparent).replace("<svg ", `<svg data-xychart-colors="${maxColorIdx}" `);
+  const svgTag = svgOpenTag(chart.width, chart.height, colors, transparent, scopeId).replace("<svg ", `<svg data-xychart-colors="${maxColorIdx}" `);
   parts.push(svgTag);
   parts.push(buildStyleBlock(font, false, {
     embedFonts: config.embedFonts,
     isSoft,
     softPalette: palette ?? void 0,
-    rootColors: colors
+    rootColors: colors,
+    scopeId
   }));
   const maxLinePoints = Math.max(...chart.lines.map((l) => l.points.length), 0);
   const sparse = maxLinePoints > 0 && maxLinePoints <= 12;

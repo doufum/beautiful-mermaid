@@ -1,6 +1,6 @@
 import type { PositionedGraph, PositionedNode, PositionedEdge, PositionedGroup, Point, SvgStyleConfig } from './types.ts'
 import type { DiagramColors } from './theme.ts'
-import { svgOpenTag, buildStyleBlock } from './theme.ts'
+import { svgOpenTag, buildStyleBlock, computeColorScopeId } from './theme.ts'
 import { FONT_SIZES, FONT_WEIGHTS, STROKE_WIDTHS, ARROW_HEAD, estimateTextWidth, TEXT_BASELINE_SHIFT } from './styles.ts'
 import { measureMultilineText } from './text-metrics.ts'
 import { renderMultilineText, renderMultilineTextWithBackground, escapeXml } from './multiline-utils.ts'
@@ -78,13 +78,16 @@ export function renderSvg(
 
   const parts: string[] = []
 
+  const scopeId = isSoft || config.embedFonts === false ? computeColorScopeId(colors, isSoft) : undefined
+
   // SVG root with CSS variables + style block + defs
-  parts.push(svgOpenTag(graph.width, graph.height, colors, transparent))
+  parts.push(svgOpenTag(graph.width, graph.height, colors, transparent, scopeId))
   parts.push(buildStyleBlock(font, false, {
     embedFonts: config.embedFonts,
     isSoft,
     softPalette: palette ?? undefined,
     rootColors: colors,
+    scopeId,
   }))
   parts.push('<defs>')
   parts.push(isSoft && palette ? softArrowMarkerDefs(palette.arrow) : arrowMarkerDefs())

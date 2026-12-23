@@ -169,4 +169,24 @@ describe('soft style preset (柔和现代卡片风)', () => {
     expect(svg).toContain('data-shape="cylinder"')
     expect(svg).toContain('data-shape="hexagon"')
   })
+
+  it('同页多图不同主题隔离：SVG 携带独立 data-bm-scope，避免暗色 <style> 覆盖亮色变量', () => {
+    const lightSvg = renderMermaidSVG('graph TD\n  A --> B', {
+      ...THEMES['zinc-light'],
+      style: 'sharp',
+      embedFonts: false,
+    })
+    const darkSvg = renderMermaidSVG('graph TD\n  A --> B', {
+      ...THEMES['soft-dark'],
+      style: 'soft',
+      embedFonts: false,
+    })
+    const lightScope = lightSvg.match(/data-bm-scope="([^"]+)"/)?.[1]
+    const darkScope = darkSvg.match(/data-bm-scope="([^"]+)"/)?.[1]
+    expect(lightScope).toBeTruthy()
+    expect(darkScope).toBeTruthy()
+    expect(lightScope).not.toBe(darkScope)
+    expect(lightSvg).toContain(`svg[data-bm-scope="${lightScope}"]`)
+    expect(darkSvg).toContain(`svg[data-bm-scope="${darkScope}"]`)
+  })
 })

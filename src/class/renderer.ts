@@ -1,7 +1,7 @@
 import type { PositionedClassDiagram, PositionedClassNode, PositionedClassRelationship, ClassMember, RelationshipType } from './types.ts'
 import type { SvgStyleConfig } from '../types.ts'
 import type { DiagramColors } from '../theme.ts'
-import { svgOpenTag, buildStyleBlock } from '../theme.ts'
+import { svgOpenTag, buildStyleBlock, computeColorScopeId } from '../theme.ts'
 import { FONT_SIZES, FONT_WEIGHTS, STROKE_WIDTHS, estimateTextWidth, TEXT_BASELINE_SHIFT } from '../styles.ts'
 import { CLS } from './layout.ts'
 import { renderMultilineText, escapeXml as escapeXmlUtil } from '../multiline-utils.ts'
@@ -46,13 +46,16 @@ export function renderClassSvg(
   const edgeRadius = config.edgeRadius ?? 10
   const parts: string[] = []
 
+  const scopeId = isSoft || config.embedFonts === false ? computeColorScopeId(colors, isSoft) : undefined
+
   // SVG root with CSS variables + style block (with mono font) + defs
-  parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent))
+  parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent, scopeId))
   parts.push(buildStyleBlock(font, true, {
     embedFonts: config.embedFonts,
     isSoft,
     softPalette: palette ?? undefined,
     rootColors: colors,
+    scopeId,
   }))
   parts.push('<defs>')
   parts.push(relationshipMarkerDefs())

@@ -285,6 +285,28 @@ export interface StyleBlockOptions {
    * 对 sharp 模式也预计算纯 Hex 派生变量，彻底消除运行时 `color-mix()` 依赖。
    */
   resolveHexFallbacks?: boolean
+  /** 作用域标识：将 CSS 变量限定在 `svg[data-bm-scope="..."]`，避免同页多张不同主题 SVG 互相覆盖 */
+  scopeId?: string
+}
+
+/** 为配色方案生成简短确定性作用域 ID */
+export function computeColorScopeId(colors: DiagramColors, isSoft: boolean): string {
+  const raw = [
+    isSoft ? 's' : 'p',
+    colors.bg,
+    colors.fg,
+    colors.line ?? '',
+    colors.accent ?? '',
+    colors.muted ?? '',
+    colors.surface ?? '',
+    colors.border ?? '',
+  ].join('|')
+  let hash = 2166136261
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `bm-${(hash >>> 0).toString(36)}`
 }
 
 function parseSimpleHex(color: string): [number, number, number] | null {
@@ -409,12 +431,14 @@ ${rootVarLines}    /* Derived from --bg and --fg (overridable via --line, --acce
     --_key-badge:     color-mix(in srgb, var(--fg) ${MIX.keyBadge}%, var(--bg));`
   }
 
+  const scopeSelector = options.scopeId ? `svg[data-bm-scope="${options.scopeId}"]` : 'svg'
+
   return [
     '<style>',
     ...(fontImports.length ? [`  ${fontImports.join('\n  ')}`] : []),
-    `  text { font-family: ${fontStack}; }`,
-    ...(hasMonoFont ? [`  .mono { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace; }`] : []),
-    `  svg {${derivedVars}`,
+    `  ${scopeSelector} text { font-family: ${fontStack}; }`,
+    ...(hasMonoFont ? [`  ${scopeSelector} .mono { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace; }`] : []),
+    `  ${scopeSelector} {${derivedVars}`,
     `  }`,
     '</style>',
   ].join('\n')
@@ -432,6 +456,7 @@ export function svgOpenTag(
   height: number,
   colors: DiagramColors,
   transparent?: boolean,
+  scopeId?: string,
 ): string {
   // Build the style string with only the provided color variables
   const vars = [
@@ -445,9 +470,10 @@ export function svgOpenTag(
   ].filter(Boolean).join(';')
 
   const bgStyle = transparent ? '' : ';background:var(--bg)'
+  const scopeAttr = scopeId ? ` data-bm-scope="${scopeId}"` : ''
 
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" ` +
+    `<svg xmlns="http://www.w3.org/2000/svg"${scopeAttr} viewBox="0 0 ${width} ${height}" ` +
     `width="${width}" height="${height}" style="${vars}${bgStyle}">`
   )
 }

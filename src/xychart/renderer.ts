@@ -1,7 +1,7 @@
 import type { PositionedXYChart } from './types.ts'
 import type { SvgStyleConfig } from '../types.ts'
 import type { DiagramColors } from '../theme.ts'
-import { svgOpenTag, buildStyleBlock } from '../theme.ts'
+import { svgOpenTag, buildStyleBlock, computeColorScopeId } from '../theme.ts'
 import { TEXT_BASELINE_SHIFT, estimateTextWidth } from '../styles.ts'
 import { getSeriesColor, CHART_ACCENT_FALLBACK } from './colors.ts'
 import { resolveSoftPalette, mixHex } from '../soft-utils.ts'
@@ -70,10 +70,11 @@ export function renderXYChartSvg(
   const staticHex = isSoft || config.embedFonts === false
   const parts: string[] = []
 
+  const scopeId = staticHex ? computeColorScopeId(colors, isSoft) : undefined
   // SVG root + base styles
   // Stamp data-xychart-colors so theme-switching JS knows how many series color vars to update
   const maxColorIdx = Math.max(0, ...chart.bars.map(b => b.colorIndex), ...chart.lines.map(l => l.colorIndex))
-  const svgTag = svgOpenTag(chart.width, chart.height, colors, transparent)
+  const svgTag = svgOpenTag(chart.width, chart.height, colors, transparent, scopeId)
     .replace('<svg ', `<svg data-xychart-colors="${maxColorIdx}" `)
   parts.push(svgTag)
   parts.push(buildStyleBlock(font, false, {
@@ -81,6 +82,7 @@ export function renderXYChartSvg(
     isSoft,
     softPalette: palette ?? undefined,
     rootColors: colors,
+    scopeId,
   }))
 
   // Sparse lines (≤12 points) show dots by default
