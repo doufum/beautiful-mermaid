@@ -161,4 +161,26 @@ export interface RenderOptions {
   transparent?: boolean
   /** Enable hover tooltips on chart data points (xychart only). Default: false */
   interactive?: boolean
+  /** 渲染视觉风格预设：'sharp' 为原版极简直角风，'soft' 为柔和现代卡片风 */
+  style?: DiagramStyle
+  /** 柔和模式下判断节点（diamond）的呈现方式，默认 'dashed-card' */
+  decisionStyle?: DecisionStyle
+  /** 柔和模式下正交折线拐弯的圆角半径（px），默认 10 */
+  edgeRadius?: number
+  /** 是否在 SVG <style> 中嵌入 Google Fonts @import，默认 true；桌面端/离线导出建议 false */
+  embedFonts?: boolean
+}
+
+/** 渲染视觉风格：'sharp' 为原版极简直角风，'soft' 为柔和圆角现代卡片风 */
+export type DiagramStyle = 'sharp' | 'soft'
+
+/** 柔和模式下判断节点的展示形式：虚线圆角卡片或经典菱形 */
+export type DecisionStyle = 'dashed-card' | 'diamond'
+
+/** 跨渲染器共享的风格扩展配置（收口 flowchart / sequence / class / er / xychart 公共参数） */
+export interface SvgStyleConfig {
+  style?: DiagramStyle
+  decisionStyle?: DecisionStyle
+  edgeRadius?: number
+  embedFonts?: boolean
 }

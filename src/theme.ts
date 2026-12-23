@@ -100,6 +100,26 @@ export const THEMES: Record<string, DiagramColors> = {
   'zinc-dark': {
     bg: '#18181B', fg: '#FAFAFA',
   },
+  // 柔和现代卡片风（与 soft-utils 保持单一色板源，避免边框色值漂移）
+  'soft-light': {
+    bg: '#FFFFFF',
+    fg: '#1F2937',
+    surface: '#EAF2FF',
+    border: '#A5C2F2',
+    line: '#9CA3AF',
+    accent: '#8E98A8',
+    muted: '#1E508C',
+  },
+  // 柔和现代卡片风深色版（适配暗色编辑器与深色主题）
+  'soft-dark': {
+    bg: '#161B22',
+    fg: '#E2E8F0',
+    surface: '#1F2D42',
+    border: '#3D6299',
+    line: '#64748B',
+    accent: '#94A3B8',
+    muted: '#93C5FD',
+  },
   'tokyo-night': {
     bg: '#1a1b26', fg: '#a9b1d6',
     line: '#3d59a1', accent: '#7aa2f7', muted: '#565f89',
@@ -235,18 +255,146 @@ export function fromShikiTheme(theme: ShikiThemeLike): DiagramColors {
  * a parent element, it's used directly. When unset, the fallback computes
  * a blended value from --fg and --bg using color-mix().
  */
-export function buildStyleBlock(font: string, hasMonoFont: boolean): string {
-  const fontImports = [
-    `@import url('https://fonts.googleapis.com/css2?family=${encodeURIComponent(font)}:wght@400;500;600;700&amp;display=swap');`,
-    ...(hasMonoFont
-      ? [`@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&amp;display=swap');`]
-      : []),
-  ]
+export interface StyleBlockOptions {
+  /** 是否嵌入 Google Fonts @import，默认 true */
+  embedFonts?: boolean
+  /** 是否为柔和现代风格（使用全 Hex 派生变量与中英无衬线字体栈） */
+  isSoft?: boolean
+  /** 柔和模式下的预计算色板，提供后直接输出 Hex，零 color-mix() 依赖 */
+  softPalette?: {
+    fg: string
+    textSec: string
+    textMuted: string
+    textFaint: string
+    line: string
+    arrow: string
+    nodeFill: string
+    nodeStroke: string
+    groupFill: string
+    groupHeader: string
+    innerStroke: string
+    keyBadge: string
+  }
+  /**
+   * 根配色变量：写入 `<style>svg { ... }</style>` 内部，确保下游导出器
+   * （例如 DOCX/EPUB 清理 `<svg style="...">` 属性）后全部配色变量依然完好。
+   */
+  rootColors?: DiagramColors
+  /**
+   * 当 `embedFonts === false`（离线/Safari 15 兼容模式）且 bg/fg 为标准 Hex 时，
+   * 对 sharp 模式也预计算纯 Hex 派生变量，彻底消除运行时 `color-mix()` 依赖。
+   */
+  resolveHexFallbacks?: boolean
+}
 
-  // Derived CSS variables: use override if set, else mix from bg+fg.
-  // The --_ prefix signals "private/derived" — not meant for external override.
-  const derivedVars = `
-    /* Derived from --bg and --fg (overridable via --line, --accent, etc.) */
+function parseSimpleHex(color: string): [number, number, number] | null {
+  const s = color.trim()
+  if (!s.startsWith('#')) return null
+  const hex = s.slice(1)
+  if (hex.length === 3) {
+    const r = parseInt(hex[0]! + hex[0]!, 16)
+    const g = parseInt(hex[1]! + hex[1]!, 16)
+    const b = parseInt(hex[2]! + hex[2]!, 16)
+    return Number.isNaN(r + g + b) ? null : [r, g, b]
+  }
+  if (hex.length === 6) {
+    const r = parseInt(hex.slice(0, 2), 16)
+    const g = parseInt(hex.slice(2, 4), 16)
+    const b = parseInt(hex.slice(4, 6), 16)
+    return Number.isNaN(r + g + b) ? null : [r, g, b]
+  }
+  return null
+}
+
+function mixSimpleHex(fg: string, bg: string, fgPct: number): string | null {
+  const a = parseSimpleHex(fg)
+  const b = parseSimpleHex(bg)
+  if (!a || !b) return null
+  const w = Math.max(0, Math.min(1, fgPct / 100))
+  const r = Math.round(a[0] * w + b[0] * (1 - w))
+  const g = Math.round(a[1] * w + b[1] * (1 - w))
+  const bl = Math.round(a[2] * w + b[2] * (1 - w))
+  const h = (n: number) => n.toString(16).padStart(2, '0')
+  return `#${h(r)}${h(g)}${h(bl)}`
+}
+
+export function buildStyleBlock(
+  font: string,
+  hasMonoFont: boolean,
+  options: StyleBlockOptions = {},
+): string {
+  const embedFonts = options.embedFonts ?? true
+  const fontImports = embedFonts
+    ? [
+        `@import url('https://fonts.googleapis.com/css2?family=${encodeURIComponent(font)}:wght@400;500;600;700&amp;display=swap');`,
+        ...(hasMonoFont
+          ? [`@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&amp;display=swap');`]
+          : []),
+      ]
+    : []
+
+  const fontStack = options.isSoft
+    ? `'${font}', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif`
+    : `'${font}', system-ui, sans-serif`
+
+  const rc = options.rootColors
+  const rootVarLines = rc
+    ? [
+        `    --bg:             ${rc.bg};`,
+        `    --fg:             ${rc.fg};`,
+        ...(rc.line ? [`    --line:           ${rc.line};`] : []),
+        ...(rc.accent ? [`    --accent:         ${rc.accent};`] : []),
+        ...(rc.muted ? [`    --muted:          ${rc.muted};`] : []),
+        ...(rc.surface ? [`    --surface:        ${rc.surface};`] : []),
+        ...(rc.border ? [`    --border:         ${rc.border};`] : []),
+      ].join('\n') + '\n'
+    : ''
+
+  const sp = options.softPalette
+  const useStaticHexSharp =
+    !sp &&
+    (options.resolveHexFallbacks ?? !embedFonts) &&
+    rc &&
+    parseSimpleHex(rc.bg) !== null &&
+    parseSimpleHex(rc.fg) !== null
+
+  let derivedVars: string
+  if (sp) {
+    // 柔和模式下使用预计算的纯 Hex 值，零 color-mix() 依赖
+    derivedVars = `
+${rootVarLines}    /* Pre-resolved hex variables for soft style (zero color-mix dependency) */
+    --_text:          ${sp.fg};
+    --_text-sec:      ${sp.textSec};
+    --_text-muted:    ${sp.textMuted};
+    --_text-faint:    ${sp.textFaint};
+    --_line:          ${sp.line};
+    --_arrow:         ${sp.arrow};
+    --_node-fill:     ${sp.nodeFill};
+    --_node-stroke:   ${sp.nodeStroke};
+    --_group-fill:    ${sp.groupFill};
+    --_group-hdr:     ${sp.groupHeader};
+    --_inner-stroke:  ${sp.innerStroke};
+    --_key-badge:     ${sp.keyBadge};`
+  } else if (useStaticHexSharp && rc) {
+    // 离线 / Safari 15 安全 sharp 模式：预计算全部纯 Hex 派生变量，杜绝 color-mix() 失效
+    const m = (pct: number) => mixSimpleHex(rc.fg, rc.bg, pct) ?? rc.fg
+    derivedVars = `
+${rootVarLines}    /* Pre-resolved hex variables for offline/Safari 15 compatibility */
+    --_text:          ${rc.fg};
+    --_text-sec:      ${rc.muted ?? m(MIX.textSec)};
+    --_text-muted:    ${rc.muted ?? m(MIX.textMuted)};
+    --_text-faint:    ${m(MIX.textFaint)};
+    --_line:          ${rc.line ?? m(MIX.line)};
+    --_arrow:         ${rc.accent ?? m(MIX.arrow)};
+    --_node-fill:     ${rc.surface ?? m(MIX.nodeFill)};
+    --_node-stroke:   ${rc.border ?? m(MIX.nodeStroke)};
+    --_group-fill:    ${rc.bg};
+    --_group-hdr:     ${m(MIX.groupHeader)};
+    --_inner-stroke:  ${m(MIX.innerStroke)};
+    --_key-badge:     ${m(MIX.keyBadge)};`
+  } else {
+    derivedVars = `
+${rootVarLines}    /* Derived from --bg and --fg (overridable via --line, --accent, etc.) */
     --_text:          var(--fg);
     --_text-sec:      var(--muted, color-mix(in srgb, var(--fg) ${MIX.textSec}%, var(--bg)));
     --_text-muted:    var(--muted, color-mix(in srgb, var(--fg) ${MIX.textMuted}%, var(--bg)));
@@ -259,11 +407,12 @@ export function buildStyleBlock(font: string, hasMonoFont: boolean): string {
     --_group-hdr:     color-mix(in srgb, var(--fg) ${MIX.groupHeader}%, var(--bg));
     --_inner-stroke:  color-mix(in srgb, var(--fg) ${MIX.innerStroke}%, var(--bg));
     --_key-badge:     color-mix(in srgb, var(--fg) ${MIX.keyBadge}%, var(--bg));`
+  }
 
   return [
     '<style>',
-    `  ${fontImports.join('\n  ')}`,
-    `  text { font-family: '${font}', system-ui, sans-serif; }`,
+    ...(fontImports.length ? [`  ${fontImports.join('\n  ')}`] : []),
+    `  text { font-family: ${fontStack}; }`,
     ...(hasMonoFont ? [`  .mono { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace; }`] : []),
     `  svg {${derivedVars}`,
     `  }`,

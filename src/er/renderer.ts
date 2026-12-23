@@ -1,9 +1,11 @@
 import type { PositionedErDiagram, PositionedErEntity, PositionedErRelationship, ErAttribute, Cardinality } from './types.ts'
+import type { SvgStyleConfig } from '../types.ts'
 import type { DiagramColors } from '../theme.ts'
 import { svgOpenTag, buildStyleBlock } from '../theme.ts'
 import { FONT_SIZES, FONT_WEIGHTS, STROKE_WIDTHS, estimateTextWidth, TEXT_BASELINE_SHIFT } from '../styles.ts'
 import { renderMultilineText, escapeXml as escapeXmlUtil } from '../multiline-utils.ts'
 import { measureMultilineText } from '../text-metrics.ts'
+import { resolveSoftPalette, pointsToRoundedPath, topRoundedRectPath, type SoftPalette } from '../soft-utils.ts'
 
 // ============================================================================
 // ER diagram SVG renderer
@@ -36,24 +38,33 @@ export function renderErSvg(
   diagram: PositionedErDiagram,
   colors: DiagramColors,
   font: string = 'Inter',
-  transparent: boolean = false
+  transparent: boolean = false,
+  config: SvgStyleConfig = {},
 ): string {
+  const isSoft = config.style === 'soft'
+  const palette = isSoft ? resolveSoftPalette(colors) : null
+  const edgeRadius = config.edgeRadius ?? 10
   const parts: string[] = []
 
   // SVG root with CSS variables + style block (with mono font) + defs
   parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent))
-  parts.push(buildStyleBlock(font, true))
+  parts.push(buildStyleBlock(font, true, {
+    embedFonts: config.embedFonts,
+    isSoft,
+    softPalette: palette ?? undefined,
+    rootColors: colors,
+  }))
   parts.push('<defs>')
   parts.push('</defs>') // No marker defs — we draw crow's foot inline
 
   // 1. Relationship lines
   for (const rel of diagram.relationships) {
-    parts.push(renderRelationshipLine(rel))
+    parts.push(renderRelationshipLine(rel, isSoft, edgeRadius))
   }
 
   // 2. Entity boxes
   for (const entity of diagram.entities) {
-    parts.push(renderEntityBox(entity))
+    parts.push(renderEntityBox(entity, isSoft))
   }
 
   // 3. Cardinality markers at relationship endpoints
@@ -63,7 +74,7 @@ export function renderErSvg(
 
   // 4. Relationship labels
   for (const rel of diagram.relationships) {
-    parts.push(renderRelationshipLabel(rel))
+    parts.push(renderRelationshipLabel(rel, palette))
   }
 
   parts.push('</svg>')
@@ -78,7 +89,7 @@ export function renderErSvg(
  * Render an entity box with header and attribute rows.
  * Wrapped in <g class="entity"> with semantic data attributes.
  */
-function renderEntityBox(entity: PositionedErEntity): string {
+function renderEntityBox(entity: PositionedErEntity, isSoft: boolean = false): string {
   const { id, x, y, width, height, headerHeight, rowHeight, label, attributes } = entity
   const parts: string[] = []
 
@@ -87,17 +98,26 @@ function renderEntityBox(entity: PositionedErEntity): string {
     `<g class="entity" data-id="${escapeAttr(id)}" data-label="${escapeAttr(label)}">`
   )
 
+  const r = isSoft ? 10 : 0
+  const sw = isSoft ? 1.15 : STROKE_WIDTHS.outerBox
   // Outer rectangle
   parts.push(
     `  <rect x="${x}" y="${y}" width="${width}" height="${height}" ` +
-    `rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    `rx="${r}" ry="${r}" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="${sw}" />`
   )
 
   // Header background
-  parts.push(
-    `  <rect x="${x}" y="${y}" width="${width}" height="${headerHeight}" ` +
-    `rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
-  )
+  if (isSoft) {
+    parts.push(
+      `  <path d="${topRoundedRectPath(x, y, width, headerHeight, r)}" ` +
+      `fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${sw}" />`
+    )
+  } else {
+    parts.push(
+      `  <rect x="${x}" y="${y}" width="${width}" height="${headerHeight}" ` +
+      `rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    )
+  }
 
   // Entity name (supports multi-line via <br> tags)
   parts.push(
@@ -201,10 +221,9 @@ function renderAttribute(attr: ErAttribute, boxX: number, y: number, boxWidth: n
 /**
  * Render a relationship line with semantic data attributes.
  */
-function renderRelationshipLine(rel: PositionedErRelationship): string {
+function renderRelationshipLine(rel: PositionedErRelationship, isSoft: boolean = false, edgeRadius: number = 10): string {
   if (rel.points.length < 2) return ''
 
-  const pathData = rel.points.map(p => `${p.x},${p.y}`).join(' ')
   const dashArray = !rel.identifying ? ' stroke-dasharray="6 4"' : ''
 
   // Semantic data attributes for relationship inspection
@@ -218,6 +237,15 @@ function renderRelationshipLine(rel: PositionedErRelationship): string {
     `data-identifying="${rel.identifying}"`,
   ]
 
+  if (isSoft) {
+    const d = pointsToRoundedPath(rel.points, edgeRadius)
+    return (
+      `<path ${dataAttrs.join(' ')}${labelAttr} d="${d}" fill="none" stroke="var(--_line)" ` +
+      `stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"${dashArray} />`
+    )
+  }
+
+  const pathData = rel.points.map(p => `${p.x},${p.y}`).join(' ')
   return (
     `<polyline ${dataAttrs.join(' ')}${labelAttr} points="${pathData}" fill="none" stroke="var(--_line)" ` +
     `stroke-width="${STROKE_WIDTHS.connector}"${dashArray} />`
@@ -225,11 +253,23 @@ function renderRelationshipLine(rel: PositionedErRelationship): string {
 }
 
 /** Render a relationship label at the midpoint (supports multi-line) */
-function renderRelationshipLabel(rel: PositionedErRelationship): string {
+function renderRelationshipLabel(rel: PositionedErRelationship, palette: SoftPalette | null = null): string {
   if (!rel.label || rel.points.length < 2) return ''
 
   const mid = midpoint(rel.points)
-  const metrics = measureMultilineText(rel.label, FONT_SIZES.edgeLabel, FONT_WEIGHTS.edgeLabel)
+  const metrics = measureMultilineText(rel.label, FONT_SIZES.edgeLabel, palette ? 500 : FONT_WEIGHTS.edgeLabel)
+
+  if (palette) {
+    const bgW = metrics.width + 20
+    const bgH = metrics.height + 8
+    const r = bgH / 2
+    return (
+      `<rect x="${mid.x - bgW / 2}" y="${mid.y - bgH / 2}" width="${bgW}" height="${bgH}" rx="${r}" ry="${r}" ` +
+      `fill="${palette.labelFill}" stroke="${palette.labelStroke}" stroke-width="1" />` +
+      `\n${renderMultilineText(rel.label, mid.x, mid.y, FONT_SIZES.edgeLabel,
+        `text-anchor="middle" font-size="${FONT_SIZES.edgeLabel}" font-weight="500" fill="${palette.labelText}"`)}`
+    )
+  }
 
   // Background pill for readability
   const bgW = metrics.width + 8

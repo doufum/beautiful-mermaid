@@ -1,8 +1,8 @@
 # Dependencies
 node_modules/
 
-# Build output
-dist/
+# Build output（保留 dist/index.js 与 dist/index.d.ts 供 GitHub 依赖开箱即用，忽略 sourcemap）
+dist/*.map
 site/
 *.tsbuildinfo
 

@@ -1,9 +1,19 @@
-import type { PositionedGraph, PositionedNode, PositionedEdge, PositionedGroup, Point } from './types.ts'
+import type { PositionedGraph, PositionedNode, PositionedEdge, PositionedGroup, Point, SvgStyleConfig } from './types.ts'
 import type { DiagramColors } from './theme.ts'
 import { svgOpenTag, buildStyleBlock } from './theme.ts'
 import { FONT_SIZES, FONT_WEIGHTS, STROKE_WIDTHS, ARROW_HEAD, estimateTextWidth, TEXT_BASELINE_SHIFT } from './styles.ts'
 import { measureMultilineText } from './text-metrics.ts'
 import { renderMultilineText, renderMultilineTextWithBackground, escapeXml } from './multiline-utils.ts'
+import { resolveSoftPalette, pointsToRoundedPath, topRoundedRectPath, softArrowMarkerDefs, type SoftPalette } from './soft-utils.ts'
+
+/** 内部渲染上下文，在绘制各图层时共享 */
+interface RenderContext {
+  isSoft: boolean
+  decisionAsCard: boolean
+  edgeRadius: number
+  palette: SoftPalette | null
+  leafNodeIds: Set<string>
+}
 
 // ============================================================================
 // SVG renderer — converts a PositionedGraph into an SVG string.
@@ -36,15 +46,48 @@ export function renderSvg(
   graph: PositionedGraph,
   colors: DiagramColors,
   font: string = 'Inter',
-  transparent: boolean = false
+  transparent: boolean = false,
+  config: SvgStyleConfig = {},
 ): string {
+  const isSoft = config.style === 'soft'
+  const palette = isSoft ? resolveSoftPalette(colors) : null
+  const leafNodeIds = new Set<string>()
+
+  // 柔和风格下识别末端输出节点（有入边且无出边、且图中至少有 4 个节点），赋予更轻盈的柔和卡片描边
+  if (isSoft && graph.nodes.length >= 4) {
+    const inDeg = new Map<string, number>()
+    const outDeg = new Map<string, number>()
+    for (const e of graph.edges) {
+      outDeg.set(e.source, (outDeg.get(e.source) ?? 0) + 1)
+      inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1)
+    }
+    for (const n of graph.nodes) {
+      if ((inDeg.get(n.id) ?? 0) > 0 && (outDeg.get(n.id) ?? 0) === 0) {
+        leafNodeIds.add(n.id)
+      }
+    }
+  }
+
+  const ctx: RenderContext = {
+    isSoft,
+    decisionAsCard: isSoft && (config.decisionStyle ?? 'dashed-card') === 'dashed-card',
+    edgeRadius: config.edgeRadius ?? 10,
+    palette,
+    leafNodeIds,
+  }
+
   const parts: string[] = []
 
   // SVG root with CSS variables + style block + defs
   parts.push(svgOpenTag(graph.width, graph.height, colors, transparent))
-  parts.push(buildStyleBlock(font, false))
+  parts.push(buildStyleBlock(font, false, {
+    embedFonts: config.embedFonts,
+    isSoft,
+    softPalette: palette ?? undefined,
+    rootColors: colors,
+  }))
   parts.push('<defs>')
-  parts.push(arrowMarkerDefs())
+  parts.push(isSoft && palette ? softArrowMarkerDefs(palette.arrow) : arrowMarkerDefs())
   // Per-color arrow markers for edges with custom stroke via linkStyle
   const customStrokeColors = new Set<string>()
   for (const edge of graph.edges) {
@@ -53,32 +96,34 @@ export function renderSvg(
     }
   }
   for (const color of customStrokeColors) {
-    parts.push(arrowMarkerDefsForColor(color))
+    parts.push(
+      isSoft
+        ? softArrowMarkerDefs(escapeAttr(color), `-${markerSuffix(color)}`)
+        : arrowMarkerDefsForColor(color),
+    )
   }
   parts.push('</defs>')
 
   // 1. Subgraph backgrounds (group rectangles with header bands)
   for (const group of graph.groups) {
-    parts.push(renderGroup(group, font))
+    parts.push(renderGroup(group, font, ctx))
   }
 
-  // 2. Edges (polylines — rendered behind nodes)
-  // Each edge is a <polyline> with semantic data-* attributes
+  // 2. Edges (polylines or rounded paths — rendered behind nodes)
   for (const edge of graph.edges) {
-    parts.push(renderEdge(edge))
+    parts.push(renderEdge(edge, ctx))
   }
 
   // 3. Edge labels (positioned at midpoint of edge)
-  // Each label is wrapped in <g class="edge-label">
   for (const edge of graph.edges) {
     if (edge.label) {
-      parts.push(renderEdgeLabel(edge, font))
+      parts.push(renderEdgeLabel(edge, font, ctx))
     }
   }
 
   // 4. Nodes (shape + label wrapped in <g class="node">)
   for (const node of graph.nodes) {
-    parts.push(renderNode(node, font))
+    parts.push(renderNode(node, font, ctx))
   }
 
   parts.push('</svg>')
@@ -146,7 +191,7 @@ function markerSuffix(color: string): string {
 // Group rendering (subgraph backgrounds)
 // ============================================================================
 
-function renderGroup(group: PositionedGroup, font: string): string {
+function renderGroup(group: PositionedGroup, font: string, ctx: RenderContext): string {
   const headerHeight = FONT_SIZES.groupHeader + 16
   const parts: string[] = []
 
@@ -157,32 +202,55 @@ function renderGroup(group: PositionedGroup, font: string): string {
     `<g class="subgraph" data-id="${escapeAttr(group.id)}" data-label="${escapeAttr(group.label)}">`
   )
 
-  // Outer rectangle
-  parts.push(
-    `  <rect x="${group.x}" y="${group.y}" width="${group.width}" height="${group.height}" ` +
-    `rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
-  )
-
-  // Header band
-  parts.push(
-    `  <rect x="${group.x}" y="${group.y}" width="${group.width}" height="${headerHeight}" ` +
-    `rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
-  )
-
-  // Header label (supports multi-line via <br> tags)
-  parts.push(
-    '  ' + renderMultilineText(
-      group.label,
-      group.x + 12,
-      group.y + headerHeight / 2,
-      FONT_SIZES.groupHeader,
-      `font-size="${FONT_SIZES.groupHeader}" font-weight="${FONT_WEIGHTS.groupHeader}" fill="var(--_text-sec)"`
+  if (ctx.isSoft && ctx.palette) {
+    const r = 14
+    const p = ctx.palette
+    // 柔和分组卡片：大圆角外框 + 顶部双圆角柔和标题栏
+    parts.push(
+      `  <rect x="${group.x}" y="${group.y}" width="${group.width}" height="${group.height}" ` +
+      `rx="${r}" ry="${r}" fill="${p.groupFill}" stroke="${p.groupStroke}" stroke-width="1.15" />`
     )
-  )
+    parts.push(
+      `  <path d="${topRoundedRectPath(group.x, group.y, group.width, headerHeight, r)}" ` +
+      `fill="${p.groupHeader}" stroke="${p.groupStroke}" stroke-width="1.15" />`
+    )
+    parts.push(
+      '  ' + renderMultilineText(
+        group.label,
+        group.x + 14,
+        group.y + headerHeight / 2,
+        FONT_SIZES.groupHeader,
+        `font-size="${FONT_SIZES.groupHeader}" font-weight="${FONT_WEIGHTS.groupHeader}" fill="${p.groupText}"`
+      )
+    )
+  } else {
+    // Outer rectangle
+    parts.push(
+      `  <rect x="${group.x}" y="${group.y}" width="${group.width}" height="${group.height}" ` +
+      `rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    )
+
+    // Header band
+    parts.push(
+      `  <rect x="${group.x}" y="${group.y}" width="${group.width}" height="${headerHeight}" ` +
+      `rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    )
+
+    // Header label (supports multi-line via <br> tags)
+    parts.push(
+      '  ' + renderMultilineText(
+        group.label,
+        group.x + 12,
+        group.y + headerHeight / 2,
+        FONT_SIZES.groupHeader,
+        `font-size="${FONT_SIZES.groupHeader}" font-weight="${FONT_WEIGHTS.groupHeader}" fill="var(--_text-sec)"`
+      )
+    )
+  }
 
   // Render nested groups recursively (inside this group)
   for (const child of group.children) {
-    parts.push(renderGroup(child, font))
+    parts.push(renderGroup(child, font, ctx))
   }
 
   parts.push('</g>')
@@ -194,13 +262,13 @@ function renderGroup(group: PositionedGroup, font: string): string {
 // Edge rendering
 // ============================================================================
 
-function renderEdge(edge: PositionedEdge): string {
+function renderEdge(edge: PositionedEdge, ctx: RenderContext): string {
   if (edge.points.length < 2) return ''
 
-  const pathData = pointsToPolylinePath(edge.points)
   const dashArray = edge.style === 'dotted' ? ' stroke-dasharray="4 4"' : ''
-  const baseStrokeWidth = edge.style === 'thick' ? STROKE_WIDTHS.connector * 2 : STROKE_WIDTHS.connector
-  const strokeColor = escapeAttr(edge.inlineStyle?.stroke ?? 'var(--_line)')
+  const defaultConnector = ctx.isSoft ? 1.15 : STROKE_WIDTHS.connector
+  const baseStrokeWidth = edge.style === 'thick' ? defaultConnector * 2 : defaultConnector
+  const strokeColor = escapeAttr(edge.inlineStyle?.stroke ?? (ctx.palette ? ctx.palette.line : 'var(--_line)'))
   const strokeWidth = escapeAttr(edge.inlineStyle?.['stroke-width'] ?? String(baseStrokeWidth))
 
   // Build marker attributes based on arrow direction flags
@@ -211,11 +279,6 @@ function renderEdge(edge: PositionedEdge): string {
   if (edge.hasArrowStart) markers += ` marker-start="url(#arrowhead-start${suffix})"`
 
   // Semantic data attributes for edge identification and inspection:
-  // - class="edge": CSS targeting and type identification
-  // - data-from/data-to: source and target node IDs
-  // - data-style: edge style (solid, dotted, thick)
-  // - data-arrow-start/end: arrow presence flags
-  // - data-label: edge label if present (for quick lookup without traversing DOM)
   const dataAttrs = [
     'class="edge"',
     `data-from="${escapeAttr(edge.source)}"`,
@@ -228,6 +291,15 @@ function renderEdge(edge: PositionedEdge): string {
     dataAttrs.push(`data-label="${escapeAttr(edge.label)}"`)
   }
 
+  if (ctx.isSoft) {
+    const d = pointsToRoundedPath(edge.points, ctx.edgeRadius)
+    return (
+      `<path ${dataAttrs.join(' ')} d="${d}" fill="none" stroke="${strokeColor}" ` +
+      `stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashArray}${markers} />`
+    )
+  }
+
+  const pathData = pointsToPolylinePath(edge.points)
   return (
     `<polyline ${dataAttrs.join(' ')} points="${pathData}" fill="none" stroke="${strokeColor}" ` +
     `stroke-width="${strokeWidth}"${dashArray}${markers} />`
@@ -239,30 +311,51 @@ function pointsToPolylinePath(points: Point[]): string {
   return points.map(p => `${p.x},${p.y}`).join(' ')
 }
 
-function renderEdgeLabel(edge: PositionedEdge, font: string): string {
+function renderEdgeLabel(edge: PositionedEdge, font: string, ctx: RenderContext): string {
   // Use layout-computed label position when available (layout-aware, avoids collisions).
   // Fall back to geometric midpoint of the edge polyline.
   const mid = edge.labelPosition ?? edgeMidpoint(edge.points)
   const label = edge.label!
-  const padding = 8
 
   // Measure text (works for both single and multi-line)
-  const metrics = measureMultilineText(label, FONT_SIZES.edgeLabel, FONT_WEIGHTS.edgeLabel)
+  const metrics = measureMultilineText(label, FONT_SIZES.edgeLabel, ctx.isSoft ? 500 : FONT_WEIGHTS.edgeLabel)
 
-  // Wrap in <g class="edge-label"> with reference to the edge it belongs to
-  const content = renderMultilineTextWithBackground(
-    label,
-    mid.x,
-    mid.y,
-    metrics.width,
-    metrics.height,
-    FONT_SIZES.edgeLabel,
-    padding,
-    // Use --_text-sec for better contrast (was --_text-muted)
-    `text-anchor="middle" font-size="${FONT_SIZES.edgeLabel}" font-weight="${FONT_WEIGHTS.edgeLabel}" fill="var(--_text-sec)"`,
-    // Increased stroke width from 0.5 to 1 for better label separation from edges
-    `rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1"`
-  )
+  let content: string
+  if (ctx.isSoft && ctx.palette) {
+    const p = ctx.palette
+    const padX = 11
+    const padY = 4
+    const bgWidth = metrics.width + padX * 2
+    const bgHeight = metrics.height + padY * 2
+    const pillR = bgHeight / 2
+    const rect =
+      `<rect x="${mid.x - bgWidth / 2}" y="${mid.y - bgHeight / 2}" ` +
+      `width="${bgWidth}" height="${bgHeight}" rx="${pillR}" ry="${pillR}" ` +
+      `fill="${p.labelFill}" stroke="${p.labelStroke}" stroke-width="1" />`
+    const textEl = renderMultilineText(
+      label,
+      mid.x,
+      mid.y,
+      FONT_SIZES.edgeLabel,
+      `text-anchor="middle" font-size="${FONT_SIZES.edgeLabel}" font-weight="500" fill="${p.labelText}"`
+    )
+    content = `${rect}\n${textEl}`
+  } else {
+    const padding = 8
+    content = renderMultilineTextWithBackground(
+      label,
+      mid.x,
+      mid.y,
+      metrics.width,
+      metrics.height,
+      FONT_SIZES.edgeLabel,
+      padding,
+      // Use --_text-sec for better contrast (was --_text-muted)
+      `text-anchor="middle" font-size="${FONT_SIZES.edgeLabel}" font-weight="${FONT_WEIGHTS.edgeLabel}" fill="var(--_text-sec)"`,
+      // Increased stroke width from 0.5 to 1 for better label separation from edges
+      `rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1"`
+    )
+  }
 
   // Semantic wrapper: links label to its edge via data-from/data-to
   return (
@@ -316,9 +409,9 @@ function dist(a: Point, b: Point): number {
  * - data-label: display label text
  * - data-shape: shape type (rectangle, diamond, circle, etc.)
  */
-function renderNode(node: PositionedNode, font: string): string {
-  const shape = renderNodeShape(node)
-  const label = renderNodeLabel(node, font)
+function renderNode(node: PositionedNode, font: string, ctx: RenderContext): string {
+  const shape = renderNodeShape(node, ctx)
+  const label = renderNodeLabel(node, font, ctx)
 
   // Combine shape and label inside a semantic group
   // This enables reliable node identification without heuristics
@@ -335,27 +428,70 @@ function renderNode(node: PositionedNode, font: string): string {
   return parts.join('\n')
 }
 
-function renderNodeShape(node: PositionedNode): string {
+function renderNodeShape(node: PositionedNode, ctx: RenderContext): string {
   const { x, y, width, height, shape, inlineStyle } = node
 
-  // Resolve fill and stroke — inline styles (from mermaid `style` directives)
-  // override the CSS variable defaults. When no inline style is present, the
-  // CSS variable handles theming automatically via color-mix() derivation.
-  const fill = escapeAttr(inlineStyle?.fill ?? 'var(--_node-fill)')
-  const stroke = escapeAttr(inlineStyle?.stroke ?? 'var(--_node-stroke)')
-  const sw = escapeAttr(inlineStyle?.['stroke-width'] ?? String(STROKE_WIDTHS.innerBox))
+  const isLeafCard =
+    ctx.isSoft &&
+    !inlineStyle?.fill &&
+    !inlineStyle?.stroke &&
+    (shape === 'rectangle' || shape === 'rounded') &&
+    ctx.leafNodeIds.has(node.id)
+
+  const isSoftDecision = ctx.decisionAsCard && shape === 'diamond'
+
+  // Resolve fill and stroke — 用户显式 style/classDef 永远优先，其次走柔和语义色板或默认变量
+  const defaultFill = ctx.palette
+    ? isSoftDecision
+      ? ctx.palette.decisionFill
+      : isLeafCard
+        ? ctx.palette.leafFill
+        : ctx.palette.nodeFill
+    : 'var(--_node-fill)'
+
+  const defaultStroke = ctx.palette
+    ? isSoftDecision
+      ? ctx.palette.decisionStroke
+      : isLeafCard
+        ? ctx.palette.leafStroke
+        : ctx.palette.nodeStroke
+    : 'var(--_node-stroke)'
+
+  const defaultSw = ctx.isSoft
+    ? isSoftDecision
+      ? '1.15'
+      : isLeafCard
+        ? '1'
+        : '1.2'
+    : String(STROKE_WIDTHS.innerBox)
+
+  const fill = escapeAttr(inlineStyle?.fill ?? defaultFill)
+  const stroke = escapeAttr(inlineStyle?.stroke ?? defaultStroke)
+  const sw = escapeAttr(inlineStyle?.['stroke-width'] ?? defaultSw)
+  const dashAttr = inlineStyle?.['stroke-dasharray']
+    ? ` stroke-dasharray="${escapeAttr(inlineStyle['stroke-dasharray'])}"`
+    : ''
 
   switch (shape) {
     case 'diamond':
+      if (isSoftDecision) {
+        const decisionDash = dashAttr || ' stroke-dasharray="4 3"'
+        return (
+          `<rect x="${x}" y="${y}" width="${width}" height="${height}" ` +
+          `rx="12" ry="12" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${decisionDash} />`
+        )
+      }
       return renderDiamond(x, y, width, height, fill, stroke, sw)
     case 'rounded':
-      return renderRoundedRect(x, y, width, height, fill, stroke, sw)
+      return ctx.isSoft
+        ? renderSoftCardRect(x, y, width, height, fill, stroke, sw, dashAttr)
+        : renderRoundedRect(x, y, width, height, fill, stroke, sw)
     case 'stadium':
       return renderStadium(x, y, width, height, fill, stroke, sw)
     case 'circle':
       return renderCircle(x, y, width, height, fill, stroke, sw)
     case 'subroutine':
-      return renderSubroutine(x, y, width, height, fill, stroke, sw)
+      return renderSubroutine(x, y, width, height, fill, stroke, sw, ctx.isSoft ? 10 : 0)
     case 'doublecircle':
       return renderDoubleCircle(x, y, width, height, fill, stroke, sw)
     case 'hexagon':
@@ -374,11 +510,30 @@ function renderNodeShape(node: PositionedNode): string {
       return renderStateEnd(x, y, width, height)
     case 'rectangle':
     default:
-      return renderRect(x, y, width, height, fill, stroke, sw)
+      return ctx.isSoft
+        ? renderSoftCardRect(x, y, width, height, fill, stroke, sw, dashAttr)
+        : renderRect(x, y, width, height, fill, stroke, sw)
   }
 }
 
 // --- Basic shapes ---
+
+/** 柔和风格大圆角卡片 */
+function renderSoftCardRect(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  fill: string,
+  stroke: string,
+  sw: string,
+  dashAttr: string,
+): string {
+  return (
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" ` +
+    `rx="12" ry="12" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dashAttr} />`
+  )
+}
 
 function renderRect(x: number, y: number, w: number, h: number, fill: string, stroke: string, sw: string): string {
   return (
@@ -432,11 +587,11 @@ function renderDiamond(x: number, y: number, w: number, h: number, fill: string,
 // --- Batch 1 shapes ---
 
 /** Subroutine: rectangle with double vertical borders on left and right */
-function renderSubroutine(x: number, y: number, w: number, h: number, fill: string, stroke: string, sw: string): string {
+function renderSubroutine(x: number, y: number, w: number, h: number, fill: string, stroke: string, sw: string, radius: number = 0): string {
   const inset = 8 // distance from edge to inner vertical line
   return (
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" ` +
-    `rx="0" ry="0" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />` +
+    `rx="${radius}" ry="${radius}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />` +
     `\n<line x1="${x + inset}" y1="${y}" x2="${x + inset}" y2="${y + h}" ` +
     `stroke="${stroke}" stroke-width="${sw}" />` +
     `\n<line x1="${x + w - inset}" y1="${y}" x2="${x + w - inset}" y2="${y + h}" ` +
@@ -565,7 +720,7 @@ function renderStateEnd(x: number, y: number, w: number, h: number): string {
 // Node label rendering
 // ============================================================================
 
-function renderNodeLabel(node: PositionedNode, font: string): string {
+function renderNodeLabel(node: PositionedNode, font: string, ctx: RenderContext): string {
   // State pseudostates have no label
   if (node.shape === 'state-start' || node.shape === 'state-end') {
     if (!node.label) return ''
@@ -574,15 +729,32 @@ function renderNodeLabel(node: PositionedNode, font: string): string {
   const cx = node.x + node.width / 2
   const cy = node.y + node.height / 2
 
+  const isSoftDecision = ctx.decisionAsCard && node.shape === 'diamond'
+  const isLeafCard =
+    ctx.isSoft &&
+    !node.inlineStyle?.color &&
+    !node.inlineStyle?.fill &&
+    (node.shape === 'rectangle' || node.shape === 'rounded') &&
+    ctx.leafNodeIds.has(node.id)
+
+  const defaultTextColor = ctx.palette
+    ? isSoftDecision
+      ? ctx.palette.decisionText
+      : isLeafCard
+        ? ctx.palette.leafText
+        : ctx.palette.nodeText
+    : 'var(--_text)'
+
+  const fontWeight = isSoftDecision ? 600 : FONT_WEIGHTS.nodeLabel
   // Resolve text color — inline styles can override the CSS variable default
-  const textColor = escapeAttr(node.inlineStyle?.color ?? 'var(--_text)')
+  const textColor = escapeAttr(node.inlineStyle?.color ?? defaultTextColor)
 
   return renderMultilineText(
     node.label,
     cx,
     cy,
     FONT_SIZES.nodeLabel,
-    `text-anchor="middle" font-size="${FONT_SIZES.nodeLabel}" font-weight="${FONT_WEIGHTS.nodeLabel}" fill="${textColor}"`
+    `text-anchor="middle" font-size="${FONT_SIZES.nodeLabel}" font-weight="${fontWeight}" fill="${textColor}"`
   )
 }
 

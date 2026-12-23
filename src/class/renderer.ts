@@ -1,9 +1,11 @@
 import type { PositionedClassDiagram, PositionedClassNode, PositionedClassRelationship, ClassMember, RelationshipType } from './types.ts'
+import type { SvgStyleConfig } from '../types.ts'
 import type { DiagramColors } from '../theme.ts'
 import { svgOpenTag, buildStyleBlock } from '../theme.ts'
 import { FONT_SIZES, FONT_WEIGHTS, STROKE_WIDTHS, estimateTextWidth, TEXT_BASELINE_SHIFT } from '../styles.ts'
 import { CLS } from './layout.ts'
 import { renderMultilineText, escapeXml as escapeXmlUtil } from '../multiline-utils.ts'
+import { resolveSoftPalette, pointsToRoundedPath, topRoundedRectPath } from '../soft-utils.ts'
 
 // ============================================================================
 // Class diagram SVG renderer
@@ -36,25 +38,34 @@ export function renderClassSvg(
   diagram: PositionedClassDiagram,
   colors: DiagramColors,
   font: string = 'Inter',
-  transparent: boolean = false
+  transparent: boolean = false,
+  config: SvgStyleConfig = {},
 ): string {
+  const isSoft = config.style === 'soft'
+  const palette = isSoft ? resolveSoftPalette(colors) : null
+  const edgeRadius = config.edgeRadius ?? 10
   const parts: string[] = []
 
   // SVG root with CSS variables + style block (with mono font) + defs
   parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent))
-  parts.push(buildStyleBlock(font, true))
+  parts.push(buildStyleBlock(font, true, {
+    embedFonts: config.embedFonts,
+    isSoft,
+    softPalette: palette ?? undefined,
+    rootColors: colors,
+  }))
   parts.push('<defs>')
   parts.push(relationshipMarkerDefs())
   parts.push('</defs>')
 
   // 1. Relationship lines (rendered behind boxes)
   for (const rel of diagram.relationships) {
-    parts.push(renderRelationship(rel))
+    parts.push(renderRelationship(rel, isSoft, edgeRadius))
   }
 
   // 2. Class boxes
   for (const cls of diagram.classes) {
-    parts.push(renderClassBox(cls))
+    parts.push(renderClassBox(cls, isSoft))
   }
 
   // 3. Relationship labels and cardinality
@@ -111,30 +122,36 @@ function relationshipMarkerDefs(): string {
  * Render a class box with 3 compartments: header, attributes, methods.
  * Wrapped in <g class="class-node"> with semantic data attributes.
  */
-function renderClassBox(cls: PositionedClassNode): string {
+function renderClassBox(cls: PositionedClassNode, isSoft: boolean = false): string {
   const { x, y, width, height, headerHeight, attrHeight, methodHeight } = cls
   const parts: string[] = []
 
   // Semantic wrapper with class metadata
-  // data-id: class identifier
-  // data-label: class name
-  // data-annotation: stereotype (interface, abstract, etc.)
   const annotationAttr = cls.annotation ? ` data-annotation="${escapeAttr(cls.annotation)}"` : ''
   parts.push(
     `<g class="class-node" data-id="${escapeAttr(cls.id)}" data-label="${escapeAttr(cls.label)}"${annotationAttr}>`
   )
 
+  const r = isSoft ? 10 : 0
+  const sw = isSoft ? 1.15 : STROKE_WIDTHS.outerBox
   // Outer rectangle (full box)
   parts.push(
     `  <rect x="${x}" y="${y}" width="${width}" height="${height}" ` +
-    `rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    `rx="${r}" ry="${r}" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="${sw}" />`
   )
 
   // Header background
-  parts.push(
-    `  <rect x="${x}" y="${y}" width="${width}" height="${headerHeight}" ` +
-    `rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
-  )
+  if (isSoft) {
+    parts.push(
+      `  <path d="${topRoundedRectPath(x, y, width, headerHeight, r)}" ` +
+      `fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${sw}" />`
+    )
+  } else {
+    parts.push(
+      `  <rect x="${x}" y="${y}" width="${width}" height="${headerHeight}" ` +
+      `rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    )
+  }
 
   // Annotation (<<interface>>, <<abstract>>, etc.)
   let nameY = y + headerHeight / 2
@@ -238,23 +255,15 @@ function renderMember(member: ClassMember, x: number, y: number): string {
  * Render a relationship line with appropriate markers and semantic attributes.
  * Includes data-* attributes for programmatic inspection.
  */
-function renderRelationship(rel: PositionedClassRelationship): string {
+function renderRelationship(rel: PositionedClassRelationship, isSoft: boolean = false, edgeRadius: number = 10): string {
   if (rel.points.length < 2) return ''
 
-  const pathData = rel.points.map(p => `${p.x},${p.y}`).join(' ')
   const isDashed = rel.type === 'dependency' || rel.type === 'realization'
   const dashArray = isDashed ? ' stroke-dasharray="6 4"' : ''
 
   // Determine markers based on relationship type and which end has the marker
   const markers = getRelationshipMarkers(rel.type, rel.markerAt)
 
-  // Build semantic data attributes for relationship inspection:
-  // - class="class-relationship": CSS targeting
-  // - data-from/data-to: source and target class IDs
-  // - data-type: relationship type (inheritance, composition, etc.)
-  // - data-marker-at: which end has the marker (from/to)
-  // - data-from-cardinality/data-to-cardinality: multiplicity if present
-  // - data-label: relationship label if present
   const dataAttrs = [
     'class="class-relationship"',
     `data-from="${escapeAttr(rel.from)}"`,
@@ -272,6 +281,15 @@ function renderRelationship(rel: PositionedClassRelationship): string {
     dataAttrs.push(`data-to-cardinality="${escapeAttr(rel.toCardinality)}"`)
   }
 
+  if (isSoft) {
+    const d = pointsToRoundedPath(rel.points, edgeRadius)
+    return (
+      `<path ${dataAttrs.join(' ')} d="${d}" fill="none" stroke="var(--_line)" ` +
+      `stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"${dashArray}${markers} />`
+    )
+  }
+
+  const pathData = rel.points.map(p => `${p.x},${p.y}`).join(' ')
   return (
     `<polyline ${dataAttrs.join(' ')} points="${pathData}" fill="none" stroke="var(--_line)" ` +
     `stroke-width="${STROKE_WIDTHS.connector}"${dashArray}${markers} />`

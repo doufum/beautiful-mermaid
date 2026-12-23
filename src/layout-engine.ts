@@ -33,6 +33,7 @@ import { FONT_SIZES, FONT_WEIGHTS, NODE_PADDING, ARROW_HEAD } from './styles.ts'
 import { measureMultilineText } from './text-metrics.ts'
 import { elkLayoutSync } from './elk-instance.ts'
 import { clipEdgeToShape } from './shape-clipping.ts'
+import { simplifyOrthogonalEdges } from './edge-simplify.ts'
 
 // ============================================================================
 // Layout options
@@ -47,6 +48,12 @@ const DEFAULTS = {
   mergeEdges: true,
   thoroughness: 3,
 } as const
+
+/** 柔和风格布局参数标志 */
+interface SoftLayoutFlags {
+  isSoft: boolean
+  decisionAsCard: boolean
+}
 
 /** Convert Mermaid direction to ELK direction */
 function directionToElk(dir: MermaidGraph['direction']): string {
@@ -64,16 +71,30 @@ function directionToElk(dir: MermaidGraph['direction']): string {
 // Node sizing (same logic as Dagre adapter)
 // ============================================================================
 
-function estimateNodeSize(id: string, label: string, shape: string): { width: number; height: number } {
+function estimateNodeSize(
+  id: string,
+  label: string,
+  shape: string,
+  flags: SoftLayoutFlags = { isSoft: false, decisionAsCard: false },
+): { width: number; height: number } {
   const metrics = measureMultilineText(label, FONT_SIZES.nodeLabel, FONT_WEIGHTS.nodeLabel)
 
-  let width = metrics.width + NODE_PADDING.horizontal * 2
-  let height = metrics.height + NODE_PADDING.vertical * 2
+  // 柔和卡片风给予更宽裕的留白，还原现代流程图卡片的呼吸感
+  const hPad = flags.isSoft ? NODE_PADDING.horizontal + 6 : NODE_PADDING.horizontal
+  const vPad = flags.isSoft ? NODE_PADDING.vertical + 5 : NODE_PADDING.vertical
+
+  let width = metrics.width + hPad * 2
+  let height = metrics.height + vPad * 2
 
   if (shape === 'diamond') {
-    const side = Math.max(width, height) + NODE_PADDING.diamondExtra
-    width = side
-    height = side
+    if (flags.decisionAsCard) {
+      // 柔和模式下判断节点以虚线圆角卡片展示，略增水平留白而不再拉成巨大正方形菱形
+      width += 12
+    } else {
+      const side = Math.max(width, height) + NODE_PADDING.diamondExtra
+      width = side
+      height = side
+    }
   }
 
   if (shape === 'circle' || shape === 'doublecircle') {
@@ -102,8 +123,8 @@ function estimateNodeSize(id: string, label: string, shape: string): { width: nu
     return { width: 28, height: 28 }
   }
 
-  width = Math.max(width, 60)
-  height = Math.max(height, 36)
+  width = Math.max(width, flags.isSoft ? 92 : 60)
+  height = Math.max(height, flags.isSoft ? 44 : 36)
 
   return { width, height }
 }
@@ -137,7 +158,8 @@ interface HierarchicalEdgeInfo {
  */
 function mermaidToElk(
   graph: MermaidGraph,
-  opts: Required<Pick<RenderOptions, 'font' | 'padding' | 'nodeSpacing' | 'layerSpacing'>>
+  opts: Required<Pick<RenderOptions, 'font' | 'padding' | 'nodeSpacing' | 'layerSpacing'>>,
+  flags: SoftLayoutFlags = { isSoft: false, decisionAsCard: false },
 ): ElkGraphNode {
   // Collect all node IDs that belong to subgraphs
   const subgraphNodeIds = new Set<string>()
@@ -262,7 +284,7 @@ function mermaidToElk(
   // Add top-level nodes (those not in any subgraph)
   for (const [id, node] of graph.nodes) {
     if (!subgraphNodeIds.has(id) && !subgraphIds.has(id)) {
-      const size = estimateNodeSize(id, node.label, node.shape)
+      const size = estimateNodeSize(id, node.label, node.shape, flags)
       elkGraph.children!.push({
         id,
         width: size.width,
@@ -274,8 +296,11 @@ function mermaidToElk(
 
   // Add subgraphs as compound nodes with children and their internal edges
   for (const sg of graph.subgraphs) {
-    elkGraph.children!.push(subgraphToElk(sg, graph, opts, edgesBySubgraph, subgraphPorts))
+    elkGraph.children!.push(subgraphToElk(sg, graph, opts, edgesBySubgraph, subgraphPorts, flags))
   }
+
+  const labelPadW = flags.isSoft ? 24 : 8
+  const labelPadH = flags.isSoft ? 10 : 6
 
   // Add root-level edges
   for (const { index, edge } of edgesBySubgraph.get(null)!) {
@@ -288,8 +313,8 @@ function mermaidToElk(
       const metrics = measureMultilineText(edge.label, FONT_SIZES.edgeLabel, FONT_WEIGHTS.edgeLabel)
       elkEdge.labels = [{
         text: edge.label,
-        width: metrics.width + 8,
-        height: metrics.height + 6,
+        width: metrics.width + labelPadW,
+        height: metrics.height + labelPadH,
         layoutOptions: {
           'elk.edgeLabels.inline': 'true',
           'elk.edgeLabels.placement': 'CENTER',
@@ -310,8 +335,8 @@ function mermaidToElk(
       const metrics = measureMultilineText(edge.label, FONT_SIZES.edgeLabel, FONT_WEIGHTS.edgeLabel)
       elkEdge.labels = [{
         text: edge.label,
-        width: metrics.width + 8,
-        height: metrics.height + 6,
+        width: metrics.width + labelPadW,
+        height: metrics.height + labelPadH,
         layoutOptions: {
           'elk.edgeLabels.inline': 'true',
           'elk.edgeLabels.placement': 'CENTER',
@@ -342,7 +367,8 @@ function subgraphToElk(
     edgeIndex: number
     direction: 'incoming' | 'outgoing'
     internalNodeId: string
-  }>>
+  }>>,
+  flags: SoftLayoutFlags = { isSoft: false, decisionAsCard: false },
 ): ElkGraphNode {
   const layoutOptions: LayoutOptions = {
     'elk.algorithm': 'layered',
@@ -384,7 +410,7 @@ function subgraphToElk(
   for (const nodeId of sg.nodeIds) {
     const node = graph.nodes.get(nodeId)
     if (node) {
-      const size = estimateNodeSize(nodeId, node.label, node.shape)
+      const size = estimateNodeSize(nodeId, node.label, node.shape, flags)
       elkNode.children!.push({
         id: nodeId,
         width: size.width,
@@ -396,8 +422,11 @@ function subgraphToElk(
 
   // Add nested subgraphs recursively
   for (const child of sg.children) {
-    elkNode.children!.push(subgraphToElk(child, graph, opts, edgesBySubgraph, subgraphPorts))
+    elkNode.children!.push(subgraphToElk(child, graph, opts, edgesBySubgraph, subgraphPorts, flags))
   }
+
+  const labelPadW = flags.isSoft ? 24 : 8
+  const labelPadH = flags.isSoft ? 10 : 6
 
   // Add internal edges (edges where both endpoints are in this subgraph)
   const internalEdges = edgesBySubgraph.get(sg.id) ?? []
@@ -411,8 +440,8 @@ function subgraphToElk(
       const metrics = measureMultilineText(edge.label, FONT_SIZES.edgeLabel, FONT_WEIGHTS.edgeLabel)
       elkEdge.labels = [{
         text: edge.label,
-        width: metrics.width + 8,
-        height: metrics.height + 6,
+        width: metrics.width + labelPadW,
+        height: metrics.height + labelPadH,
         layoutOptions: {
           'elk.edgeLabels.inline': 'true',
           'elk.edgeLabels.placement': 'CENTER',
@@ -498,7 +527,8 @@ function flattenGroupBounds(groups: PositionedGroup[]): Array<{ x: number; y: nu
 function elkToPositioned(
   elkResult: ElkNode,
   graph: MermaidGraph,
-  mergeEdges: boolean = false
+  mergeEdges: boolean = false,
+  flags: SoftLayoutFlags = { isSoft: false, decisionAsCard: false },
 ): PositionedGraph {
   const nodes: PositionedNode[] = []
   const edges: PositionedEdge[] = []
@@ -539,6 +569,12 @@ function elkToPositioned(
     bundleEdgePaths(edges, nodes, groups, graph.direction)
   }
 
+  // 柔和风格下执行正交连线弯折最小化：在不穿节点、不重线、不破坏合束树干的前提下，
+  // 将 ELK 因边标签虚拟节点/跨层通道产生的 4~6 次多余小弯折压缩为最多 2 次弯折
+  if (flags.isSoft) {
+    simplifyOrthogonalEdges(edges, nodes, groups, graph.direction, flags.decisionAsCard)
+  }
+
   // Apply shape-aware edge clipping for non-rectangular shapes.
   // ELK treats all nodes as rectangles, so we need to clip edge endpoints
   // to the actual shape boundaries (e.g., diamond vertices).
@@ -547,10 +583,10 @@ function elkToPositioned(
     const sourceNode = nodeMap.get(edge.source)
     const targetNode = nodeMap.get(edge.target)
 
-    if (sourceNode) {
+    if (sourceNode && !(flags.decisionAsCard && sourceNode.shape === 'diamond')) {
       edge.points = clipEdgeToShape(edge.points, sourceNode, true)
     }
-    if (targetNode) {
+    if (targetNode && !(flags.decisionAsCard && targetNode.shape === 'diamond')) {
       edge.points = clipEdgeToShape(edge.points, targetNode, false)
     }
   }
@@ -708,9 +744,15 @@ function extractEdgesRecursively(
   offsetY: number,
   margins?: MarginInfo
 ): void {
+  // 预先收集每个容器节点（含嵌套 subgraph）的绝对偏移量。
+  // ELK 在 INCLUDE_CHILDREN 模式下会把跨子图边放在 root.edges 中，但其 section 坐标
+  // 实际上是相对于 elkEdge.container（source 与 target 的最近公共祖先容器）计算的。
+  const containerOffsets = new Map<string, Point>()
+  collectContainerOffsets(elkNode, containerOffsets, offsetX, offsetY)
+
   // First pass: collect all edge segments
   const segments = new Map<number, { external?: EdgeSegment; incoming?: EdgeSegment; outgoing?: EdgeSegment }>()
-  collectEdgeSegments(elkNode, segments, 0, 0)
+  collectEdgeSegments(elkNode, segments, offsetX, offsetY, containerOffsets)
 
   // Track margin-routed edge count for spacing offsets
   let marginEdgeIndex = 0
@@ -857,13 +899,31 @@ function orthogonalizeEdgePoints(
 }
 
 /**
+ * 递归记录每个 ELK 容器节点在画布中的绝对左上角偏移量，供跨层级边按 container 还原坐标。
+ */
+function collectContainerOffsets(
+  elkNode: ElkNode,
+  offsets: Map<string, Point>,
+  offsetX: number,
+  offsetY: number
+): void {
+  offsets.set(elkNode.id, { x: offsetX, y: offsetY })
+  if (elkNode.children) {
+    for (const child of elkNode.children) {
+      collectContainerOffsets(child, offsets, offsetX + (child.x ?? 0), offsetY + (child.y ?? 0))
+    }
+  }
+}
+
+/**
  * Recursively collect edge segments from ELK result.
  */
 function collectEdgeSegments(
   elkNode: ElkNode,
   segments: Map<number, { external?: EdgeSegment; incoming?: EdgeSegment; outgoing?: EdgeSegment }>,
   offsetX: number,
-  offsetY: number
+  offsetY: number,
+  containerOffsets: Map<string, Point>
 ): void {
   if (elkNode.edges) {
     for (const elkEdge of elkNode.edges) {
@@ -872,22 +932,29 @@ function collectEdgeSegments(
       const edgeIndex = parseInt(elkEdge.id.substring(1), 10)
       if (isNaN(edgeIndex)) continue
 
+      // 优先使用 ELK 标注的边所属 container 偏移，修复多层嵌套 subgraph 内跨层连线漂移到左上角的问题
+      const containerId = (elkEdge as ElkExtendedEdge & { container?: string }).container
+      const edgeOffset = (containerId ? containerOffsets.get(containerId) : undefined) ?? {
+        x: offsetX,
+        y: offsetY,
+      }
+
       // Extract points
       const points: Point[] = []
       if (elkEdge.sections && elkEdge.sections.length > 0) {
         const section = elkEdge.sections[0]!
         points.push({
-          x: section.startPoint.x + offsetX,
-          y: section.startPoint.y + offsetY,
+          x: section.startPoint.x + edgeOffset.x,
+          y: section.startPoint.y + edgeOffset.y,
         })
         if (section.bendPoints) {
           for (const bp of section.bendPoints) {
-            points.push({ x: bp.x + offsetX, y: bp.y + offsetY })
+            points.push({ x: bp.x + edgeOffset.x, y: bp.y + edgeOffset.y })
           }
         }
         points.push({
-          x: section.endPoint.x + offsetX,
-          y: section.endPoint.y + offsetY,
+          x: section.endPoint.x + edgeOffset.x,
+          y: section.endPoint.y + edgeOffset.y,
         })
       }
 
@@ -897,8 +964,8 @@ function collectEdgeSegments(
         const label = elkEdge.labels[0]!
         if (label.x != null && label.y != null) {
           labelPosition = {
-            x: label.x + (label.width ?? 0) / 2 + offsetX,
-            y: label.y + (label.height ?? 0) / 2 + offsetY,
+            x: label.x + (label.width ?? 0) / 2 + edgeOffset.x,
+            y: label.y + (label.height ?? 0) / 2 + edgeOffset.y,
           }
         }
       }
@@ -933,7 +1000,7 @@ function collectEdgeSegments(
   // Recurse into children with accumulated offset
   if (elkNode.children) {
     for (const child of elkNode.children) {
-      collectEdgeSegments(child, segments, offsetX + (child.x ?? 0), offsetY + (child.y ?? 0))
+      collectEdgeSegments(child, segments, offsetX + (child.x ?? 0), offsetY + (child.y ?? 0), containerOffsets)
     }
   }
 }
@@ -1395,6 +1462,21 @@ function bundleEdgePaths(
 // Public API
 // ============================================================================
 
+/** 统一解析 ELK 布局选项与柔和风格标志，消除两处公开入口的重复构参 */
+function resolveLayoutConfig(options: RenderOptions) {
+  const isSoft = options.style === 'soft'
+  const flags: SoftLayoutFlags = {
+    isSoft,
+    decisionAsCard: isSoft && (options.decisionStyle ?? 'dashed-card') === 'dashed-card',
+  }
+  const opts = {
+    ...DEFAULTS,
+    ...(isSoft ? { nodeSpacing: 34, layerSpacing: 52 } : {}),
+    ...options,
+  }
+  return { opts, flags }
+}
+
 /**
  * Lay out a parsed MermaidGraph using ELK.js (synchronous).
  * Returns a fully positioned graph ready for rendering.
@@ -1403,10 +1485,10 @@ export function layoutGraphSync(
   graph: MermaidGraph,
   options: RenderOptions = {}
 ): PositionedGraph {
-  const opts = { ...DEFAULTS, ...options }
-  const elkGraph = mermaidToElk(graph, opts)
+  const { opts, flags } = resolveLayoutConfig(options)
+  const elkGraph = mermaidToElk(graph, opts, flags)
   const result = elkLayoutSync(elkGraph)
-  return elkToPositioned(result, graph, DEFAULTS.mergeEdges)
+  return elkToPositioned(result, graph, DEFAULTS.mergeEdges, flags)
 }
 
 /**
@@ -1416,6 +1498,6 @@ export function convertToElkFormat(
   graph: MermaidGraph,
   options: RenderOptions = {}
 ): ElkNode {
-  const opts = { ...DEFAULTS, ...options }
-  return mermaidToElk(graph, opts)
+  const { opts, flags } = resolveLayoutConfig(options)
+  return mermaidToElk(graph, opts, flags)
 }

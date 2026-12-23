@@ -19,9 +19,11 @@
 //   const svg = renderMermaidSVG('graph TD\n  A --> B')
 // ============================================================================
 
-export type { RenderOptions, MermaidGraph, PositionedGraph } from './types.ts'
+export type { RenderOptions, MermaidGraph, PositionedGraph, DiagramStyle, DecisionStyle } from './types.ts'
 export type { DiagramColors, ThemeName } from './theme.ts'
 export { fromShikiTheme, THEMES, DEFAULTS } from './theme.ts'
+export { resolveSoftPalette, pointsToRoundedPath } from './soft-utils.ts'
+export type { SoftPalette } from './soft-utils.ts'
 export { parseMermaid } from './parser.ts'
 export { renderMermaidASCII, renderMermaidAscii } from './ascii/index.ts'
 export type { AsciiRenderOptions } from './ascii/index.ts'
@@ -123,32 +125,39 @@ export function renderMermaidSVG(
 
   const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('%%'))
 
+  const styleConfig = {
+    style: options.style,
+    decisionStyle: options.decisionStyle,
+    edgeRadius: options.edgeRadius,
+    embedFonts: options.embedFonts,
+  }
+
   switch (diagramType) {
     case 'sequence': {
       const diagram = parseSequenceDiagram(lines)
       const positioned = layoutSequenceDiagram(diagram, options)
-      return renderSequenceSvg(positioned, colors, font, transparent)
+      return renderSequenceSvg(positioned, colors, font, transparent, styleConfig)
     }
     case 'class': {
       const diagram = parseClassDiagram(lines)
       const positioned = layoutClassDiagramSync(diagram, options)
-      return renderClassSvg(positioned, colors, font, transparent)
+      return renderClassSvg(positioned, colors, font, transparent, styleConfig)
     }
     case 'er': {
       const diagram = parseErDiagram(lines)
       const positioned = layoutErDiagramSync(diagram, options)
-      return renderErSvg(positioned, colors, font, transparent)
+      return renderErSvg(positioned, colors, font, transparent, styleConfig)
     }
     case 'xychart': {
       const chart = parseXYChart(lines)
       const positioned = layoutXYChart(chart, options)
-      return renderXYChartSvg(positioned, colors, font, transparent, options.interactive ?? false)
+      return renderXYChartSvg(positioned, colors, font, transparent, options.interactive ?? false, styleConfig)
     }
     case 'flowchart':
     default: {
       const graph = parseMermaid(text)
       const positioned = layoutGraphSync(graph, options)
-      return renderSvg(positioned, colors, font, transparent)
+      return renderSvg(positioned, colors, font, transparent, styleConfig)
     }
   }
 }

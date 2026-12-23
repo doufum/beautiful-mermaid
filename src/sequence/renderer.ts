@@ -1,8 +1,10 @@
 import type { PositionedSequenceDiagram, PositionedActor, Lifeline, PositionedMessage, Activation, PositionedBlock, PositionedNote } from './types.ts'
+import type { SvgStyleConfig } from '../types.ts'
 import type { DiagramColors } from '../theme.ts'
 import { svgOpenTag, buildStyleBlock } from '../theme.ts'
 import { FONT_SIZES, FONT_WEIGHTS, STROKE_WIDTHS, ARROW_HEAD, estimateTextWidth, TEXT_BASELINE_SHIFT } from '../styles.ts'
 import { renderMultilineText, escapeXml as escapeXmlUtil } from '../multiline-utils.ts'
+import { resolveSoftPalette, pointsToRoundedPath } from '../soft-utils.ts'
 
 // ============================================================================
 // Sequence diagram SVG renderer
@@ -29,22 +31,31 @@ export function renderSequenceSvg(
   diagram: PositionedSequenceDiagram,
   colors: DiagramColors,
   font: string = 'Inter',
-  transparent: boolean = false
+  transparent: boolean = false,
+  config: SvgStyleConfig = {},
 ): string {
+  const isSoft = config.style === 'soft'
+  const palette = isSoft ? resolveSoftPalette(colors) : null
+  const edgeRadius = config.edgeRadius ?? 10
   const parts: string[] = []
 
   // SVG root with CSS variables + style block + defs
   parts.push(svgOpenTag(diagram.width, diagram.height, colors, transparent))
-  parts.push(buildStyleBlock(font, false))
+  parts.push(buildStyleBlock(font, false, {
+    embedFonts: config.embedFonts,
+    isSoft,
+    softPalette: palette ?? undefined,
+    rootColors: colors,
+  }))
   parts.push('<defs>')
 
   // Arrow marker definitions
-  parts.push(arrowMarkerDefs())
+  parts.push(arrowMarkerDefs(isSoft))
   parts.push('</defs>')
 
   // 1. Block backgrounds (loop/alt/opt rectangles)
   for (const block of diagram.blocks) {
-    parts.push(renderBlock(block))
+    parts.push(renderBlock(block, isSoft))
   }
 
   // 2. Lifelines (dashed vertical lines from actor to bottom)
@@ -54,22 +65,22 @@ export function renderSequenceSvg(
 
   // 3. Activation boxes
   for (const activation of diagram.activations) {
-    parts.push(renderActivation(activation))
+    parts.push(renderActivation(activation, isSoft))
   }
 
   // 4. Messages (horizontal arrows with labels)
   for (const message of diagram.messages) {
-    parts.push(renderMessage(message))
+    parts.push(renderMessage(message, isSoft, edgeRadius))
   }
 
   // 5. Notes
   for (const note of diagram.notes) {
-    parts.push(renderNote(note))
+    parts.push(renderNote(note, isSoft))
   }
 
   // 6. Actor boxes at top (rendered last so they're on top)
   for (const actor of diagram.actors) {
-    parts.push(renderActor(actor))
+    parts.push(renderActor(actor, isSoft))
   }
 
   parts.push('</svg>')
@@ -80,7 +91,17 @@ export function renderSequenceSvg(
 // Arrow marker definitions
 // ============================================================================
 
-function arrowMarkerDefs(): string {
+function arrowMarkerDefs(isSoft: boolean = false): string {
+  if (isSoft) {
+    return (
+      `  <marker id="seq-arrow" markerWidth="10" markerHeight="10" refX="7.5" refY="5" orient="auto-start-reverse">` +
+      `\n    <path d="M 2 2 L 7.2 5 L 2 8" fill="none" stroke="var(--_arrow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />` +
+      `\n  </marker>` +
+      `\n  <marker id="seq-arrow-open" markerWidth="10" markerHeight="10" refX="7.5" refY="5" orient="auto-start-reverse">` +
+      `\n    <path d="M 2 2 L 7.2 5 L 2 8" fill="none" stroke="var(--_arrow)" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />` +
+      `\n  </marker>`
+    )
+  }
   const w = ARROW_HEAD.width
   const h = ARROW_HEAD.height
   return (
@@ -102,7 +123,7 @@ function arrowMarkerDefs(): string {
  * Render an actor box (participant = rectangle, actor = stick figure).
  * Wrapped in <g class="actor"> with semantic data attributes.
  */
-function renderActor(actor: PositionedActor): string {
+function renderActor(actor: PositionedActor, isSoft: boolean = false): string {
   const { id, x, y, width, height, label, type } = actor
   const parts: string[] = []
 
@@ -140,9 +161,11 @@ function renderActor(actor: PositionedActor): string {
   } else {
     // Participant: rectangle box with label (supports multi-line)
     const boxX = x - width / 2
+    const r = isSoft ? 10 : 4
+    const sw = isSoft ? 1.2 : STROKE_WIDTHS.outerBox
     parts.push(
-      `  <rect x="${boxX}" y="${y}" width="${width}" height="${height}" rx="4" ry="4" ` +
-      `fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+      `  <rect x="${boxX}" y="${y}" width="${width}" height="${height}" rx="${r}" ry="${r}" ` +
+      `fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="${sw}" />`
     )
     parts.push(
       '  ' + renderMultilineText(label, x, y + height / 2, FONT_SIZES.nodeLabel,
@@ -170,11 +193,12 @@ function renderLifeline(lifeline: Lifeline): string {
  * Render an activation box (narrow filled rectangle on lifeline).
  * Includes data-actor to link to its actor.
  */
-function renderActivation(activation: Activation): string {
+function renderActivation(activation: Activation, isSoft: boolean = false): string {
+  const r = isSoft ? 4 : 0
   return (
     `<rect class="activation" data-actor="${escapeAttr(activation.actorId)}" ` +
     `x="${activation.x}" y="${activation.topY}" width="${activation.width}" height="${activation.bottomY - activation.topY}" ` +
-    `fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.innerBox}" />`
+    `${r ? `rx="${r}" ry="${r}" ` : ''}fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.innerBox}" />`
   )
 }
 
@@ -182,10 +206,11 @@ function renderActivation(activation: Activation): string {
  * Render a message arrow with label.
  * Wrapped in <g class="message"> with semantic data attributes.
  */
-function renderMessage(msg: PositionedMessage): string {
+function renderMessage(msg: PositionedMessage, isSoft: boolean = false, edgeRadius: number = 10): string {
   const parts: string[] = []
   const dashArray = msg.lineStyle === 'dashed' ? ' stroke-dasharray="6 4"' : ''
   const markerId = msg.arrowHead === 'filled' ? 'seq-arrow' : 'seq-arrow-open'
+  const sw = isSoft ? 1.15 : STROKE_WIDTHS.connector
 
   // Semantic wrapper with message metadata
   parts.push(
@@ -196,14 +221,25 @@ function renderMessage(msg: PositionedMessage): string {
 
   if (msg.isSelf) {
     // Self-message: curved loop going right and back
-    // Loop dimensions - loopH is fixed, loopW provides minimum clearance
     const loopW = 30
     const loopH = 20
     const labelPadding = 8 // Space between loop and label
-    parts.push(
-      `  <polyline points="${msg.x1},${msg.y} ${msg.x1 + loopW},${msg.y} ${msg.x1 + loopW},${msg.y + loopH} ${msg.x2},${msg.y + loopH}" ` +
-      `fill="none" stroke="var(--_line)" stroke-width="${STROKE_WIDTHS.connector}"${dashArray} marker-end="url(#${markerId})" />`
-    )
+    if (isSoft) {
+      const d = pointsToRoundedPath([
+        { x: msg.x1, y: msg.y },
+        { x: msg.x1 + loopW, y: msg.y },
+        { x: msg.x1 + loopW, y: msg.y + loopH },
+        { x: msg.x2, y: msg.y + loopH },
+      ], Math.min(edgeRadius, 8))
+      parts.push(
+        `  <path d="${d}" fill="none" stroke="var(--_line)" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dashArray} marker-end="url(#${markerId})" />`
+      )
+    } else {
+      parts.push(
+        `  <polyline points="${msg.x1},${msg.y} ${msg.x1 + loopW},${msg.y} ${msg.x1 + loopW},${msg.y + loopH} ${msg.x2},${msg.y + loopH}" ` +
+        `fill="none" stroke="var(--_line)" stroke-width="${STROKE_WIDTHS.connector}"${dashArray} marker-end="url(#${markerId})" />`
+      )
+    }
     // Label to the right of the loop (supports multi-line)
     parts.push(
       '  ' + renderMultilineText(msg.label, msg.x1 + loopW + labelPadding, msg.y + loopH / 2, FONT_SIZES.edgeLabel,
@@ -213,7 +249,7 @@ function renderMessage(msg: PositionedMessage): string {
     // Normal message: horizontal arrow
     parts.push(
       `  <line x1="${msg.x1}" y1="${msg.y}" x2="${msg.x2}" y2="${msg.y}" ` +
-      `stroke="var(--_line)" stroke-width="${STROKE_WIDTHS.connector}"${dashArray} marker-end="url(#${markerId})" />`
+      `stroke="var(--_line)" stroke-width="${sw}"${dashArray} marker-end="url(#${markerId})" />`
     )
     // Label above the arrow, centered (supports multi-line)
     const midX = (msg.x1 + msg.x2) / 2
@@ -231,7 +267,7 @@ function renderMessage(msg: PositionedMessage): string {
  * Render a block background (loop/alt/opt).
  * Wrapped in <g class="block"> with semantic data attributes.
  */
-function renderBlock(block: PositionedBlock): string {
+function renderBlock(block: PositionedBlock, isSoft: boolean = false): string {
   const parts: string[] = []
 
   // Semantic wrapper with block metadata
@@ -240,10 +276,11 @@ function renderBlock(block: PositionedBlock): string {
     `<g class="block" data-type="${escapeAttr(block.type)}"${labelAttr}>`
   )
 
+  const r = isSoft ? 10 : 0
   // Outer rectangle
   parts.push(
     `  <rect x="${block.x}" y="${block.y}" width="${block.width}" height="${block.height}" ` +
-    `rx="0" ry="0" fill="none" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    `rx="${r}" ry="${r}" fill="none" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
   )
 
   // Type label tab (top-left corner)
@@ -253,10 +290,29 @@ function renderBlock(block: PositionedBlock): string {
   const tabWidth = estimateTextWidth(firstLine, FONT_SIZES.edgeLabel, FONT_WEIGHTS.groupHeader) + 16
   const tabHeight = 18
 
-  parts.push(
-    `  <rect x="${block.x}" y="${block.y}" width="${tabWidth}" height="${tabHeight}" ` +
-    `fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
-  )
+  if (isSoft) {
+    // 柔和模式：左上角贴合外框圆角（10px），右下角采用柔和圆角（6px）
+    const bx = block.x
+    const by = block.y
+    const tl = Math.min(10, tabWidth / 2, tabHeight / 2)
+    const br = Math.min(6, tabWidth / 2, tabHeight / 2)
+    const tabPath =
+      `M ${bx + tl} ${by} ` +
+      `L ${bx + tabWidth} ${by} ` +
+      `L ${bx + tabWidth} ${by + tabHeight - br} ` +
+      `Q ${bx + tabWidth} ${by + tabHeight} ${bx + tabWidth - br} ${by + tabHeight} ` +
+      `L ${bx} ${by + tabHeight} ` +
+      `L ${bx} ${by + tl} ` +
+      `Q ${bx} ${by} ${bx + tl} ${by} Z`
+    parts.push(
+      `  <path d="${tabPath}" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    )
+  } else {
+    parts.push(
+      `  <rect x="${block.x}" y="${block.y}" width="${tabWidth}" height="${tabHeight}" ` +
+      `fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="${STROKE_WIDTHS.outerBox}" />`
+    )
+  }
   // Block type label (supports multi-line via <br> tags)
   parts.push(
     '  ' + renderMultilineText(
@@ -291,9 +347,7 @@ function renderBlock(block: PositionedBlock): string {
  * Render a note box.
  * Wrapped in <g class="note"> with semantic data attributes.
  */
-function renderNote(note: PositionedNote): string {
-  // Dog-ear note: polygon with clipped top-right corner + fold triangle
-  const foldSize = 6
+function renderNote(note: PositionedNote, isSoft: boolean = false): string {
   const { x, y, width: w, height: h } = note
 
   // Build actor reference attribute if present
@@ -301,6 +355,20 @@ function renderNote(note: PositionedNote): string {
     ? ` data-actors="${note.actors.map(escapeAttr).join(',')}"`
     : ''
   const positionAttr = note.position ? ` data-position="${escapeAttr(note.position)}"` : ''
+
+  if (isSoft) {
+    return (
+      `<g class="note"${positionAttr}${actorsAttr}>` +
+      `\n  <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" ry="8" ` +
+      `fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" stroke-dasharray="3 2" />` +
+      `\n  ${renderMultilineText(note.text, x + w / 2, y + h / 2, FONT_SIZES.edgeLabel,
+        `font-size="${FONT_SIZES.edgeLabel}" text-anchor="middle" font-weight="${FONT_WEIGHTS.edgeLabel}" fill="var(--_text-sec)"`)}` +
+      `\n</g>`
+    )
+  }
+
+  // Dog-ear note: polygon with clipped top-right corner + fold triangle
+  const foldSize = 6
 
   // Note body: polygon with top-right corner cut off
   //   (x,y) → (x+w-fold,y) → (x+w,y+fold) → (x+w,y+h) → (x,y+h)

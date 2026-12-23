@@ -1,8 +1,10 @@
 import type { PositionedXYChart } from './types.ts'
+import type { SvgStyleConfig } from '../types.ts'
 import type { DiagramColors } from '../theme.ts'
 import { svgOpenTag, buildStyleBlock } from '../theme.ts'
 import { TEXT_BASELINE_SHIFT, estimateTextWidth } from '../styles.ts'
 import { getSeriesColor, CHART_ACCENT_FALLBACK } from './colors.ts'
+import { resolveSoftPalette, mixHex } from '../soft-utils.ts'
 
 // ============================================================================
 // XY Chart SVG renderer
@@ -61,7 +63,11 @@ export function renderXYChartSvg(
   font: string = 'Inter',
   transparent: boolean = false,
   interactive: boolean = false,
+  config: SvgStyleConfig = {},
 ): string {
+  const isSoft = config.style === 'soft'
+  const palette = isSoft ? resolveSoftPalette(colors) : null
+  const staticHex = isSoft || config.embedFonts === false
   const parts: string[] = []
 
   // SVG root + base styles
@@ -70,14 +76,19 @@ export function renderXYChartSvg(
   const svgTag = svgOpenTag(chart.width, chart.height, colors, transparent)
     .replace('<svg ', `<svg data-xychart-colors="${maxColorIdx}" `)
   parts.push(svgTag)
-  parts.push(buildStyleBlock(font, false))
+  parts.push(buildStyleBlock(font, false, {
+    embedFonts: config.embedFonts,
+    isSoft,
+    softPalette: palette ?? undefined,
+    rootColors: colors,
+  }))
 
   // Sparse lines (≤12 points) show dots by default
   const maxLinePoints = Math.max(...chart.lines.map(l => l.points.length), 0)
   const sparse = maxLinePoints > 0 && maxLinePoints <= 12
 
   // Chart-specific styles + gradient defs
-  const { style: chartCss, defs: chartDefs } = chartStyles(chart, interactive, sparse, colors.accent, colors.bg)
+  const { style: chartCss, defs: chartDefs } = chartStyles(chart, interactive, sparse, colors.accent, colors.bg, staticHex)
   parts.push(chartCss)
   if (chartDefs) parts.push(chartDefs)
 
@@ -286,23 +297,35 @@ export function renderXYChartSvg(
 // Chart-specific CSS styles
 // ============================================================================
 
-function chartStyles(chart: PositionedXYChart, interactive: boolean, sparse: boolean, themeAccent?: string, bgColor?: string): { style: string; defs: string } {
+function chartStyles(
+  chart: PositionedXYChart,
+  interactive: boolean,
+  sparse: boolean,
+  themeAccent?: string,
+  bgColor?: string,
+  staticHex: boolean = false,
+): { style: string; defs: string } {
   const accentHex = themeAccent ?? CHART_ACCENT_FALLBACK
+  const bgHex = bgColor ?? '#FFFFFF'
 
   // Collect all unique global color indices from bars + lines
   const colorIndices = new Set<number>()
   for (const b of chart.bars) colorIndices.add(b.colorIndex)
   for (const l of chart.lines) colorIndices.add(l.colorIndex)
 
-  // Define --xychart-color-N CSS custom properties (updatable by theme-switching JS)
-  // Also define --xychart-bar-fill-N via color-mix() so it stays dynamic on theme change
+  // Define --xychart-color-N CSS custom properties
   const colorVarDefs: string[] = []
   for (const idx of [...colorIndices].sort((a, b) => a - b)) {
-    const value = idx === 0
+    const rawHex = idx === 0 ? accentHex : getSeriesColor(idx, accentHex, bgColor)
+    const value = idx === 0 && !staticHex
       ? `var(--accent, ${CHART_ACCENT_FALLBACK})`
-      : getSeriesColor(idx, accentHex, bgColor)
+      : rawHex
     colorVarDefs.push(`    --xychart-color-${idx}: ${value};`)
-    colorVarDefs.push(`    --xychart-bar-fill-${idx}: color-mix(in srgb, var(--bg) 75%, var(--xychart-color-${idx}) 25%);`)
+    // 离线/柔和模式直接预计算柱状图填充纯 Hex，消除 Safari 15 下 color-mix() 兼容风险
+    const barFill = staticHex && rawHex.startsWith('#') && bgHex.startsWith('#')
+      ? mixHex(rawHex, bgHex, 0.25)
+      : `color-mix(in srgb, var(--bg) 75%, var(--xychart-color-${idx}) 25%)`
+    colorVarDefs.push(`    --xychart-bar-fill-${idx}: ${barFill};`)
   }
 
   // Generate unified color rules — one per global index, referencing the CSS vars
@@ -316,9 +339,12 @@ function chartStyles(chart: PositionedXYChart, interactive: boolean, sparse: boo
     seriesRules.push(`  circle.xychart-color-${idx} { fill: ${color}; }`)
   }
 
+  const tipShadow = staticHex
+    ? 'rgba(15, 23, 42, 0.18)'
+    : 'color-mix(in srgb, var(--fg) 20%, transparent)'
   const tipRules = interactive ? `
   .xychart-tip { opacity: 0; pointer-events: none; }
-  .xychart-tip-bg { fill: var(--_text); filter: drop-shadow(0 1px 3px color-mix(in srgb, var(--fg) 20%, transparent)); }
+  .xychart-tip-bg { fill: var(--_text); filter: drop-shadow(0 1px 3px ${tipShadow}); }
   .xychart-tip-text { fill: var(--bg); font-size: ${TIP.fontSize}px; font-weight: ${TIP.fontWeight}; }
   .xychart-tip-ptr { fill: var(--_text); }
   .xychart-bar-group:hover .xychart-tip,
